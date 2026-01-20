@@ -1,0 +1,5 @@
+{
+  "name": "Number Guessing Legend",
+  "description": "A high-stakes number guessing game (1-100) with a global leaderboard powered by Supabase. Challenge the records for fastest time and fewest attempts.",
+  "requestFramePermissions": []
+}
