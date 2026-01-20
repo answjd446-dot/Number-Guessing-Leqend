@@ -1,33 +1,45 @@
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { supabase, fetchBestRecord, saveRecord, GameRecord } from './supabase';
-import { Trophy, Timer, Hash, RefreshCcw, User, ArrowUpCircle, ArrowDownCircle, CheckCircle2 } from 'lucide-react';
+import { Trophy, Timer, Hash, RefreshCcw, User, ArrowUpCircle, ArrowDownCircle, CheckCircle2, Play } from 'lucide-react';
 
 const App: React.FC = () => {
-  // Game States
+  // 게임 상태: IDLE(대기), PLAYING(진행중), FINISHED(완료)
   const [gameState, setGameState] = useState<'IDLE' | 'PLAYING' | 'FINISHED'>('IDLE');
   const [targetNumber, setTargetNumber] = useState<number>(0);
   const [playerName, setPlayerName] = useState<string>('');
   const [currentGuess, setCurrentGuess] = useState<string>('');
-  const [history, setHistory] = useState<{ value: number; result: 'HIGH' | 'LOW' | 'CORRECT' }[]>([]);
+  const [history, setHistory] = useState<{ value: number; result: '높음' | '낮음' | '정답' }[]>([]);
   const [startTime, setStartTime] = useState<number>(0);
   const [elapsedTime, setElapsedTime] = useState<number>(0);
   const [bestRecord, setBestRecord] = useState<GameRecord | null>(null);
-  const [feedback, setFeedback] = useState<string>('1에서 100 사이의 숫자를 맞춰보세요!');
-  
-  // Initialize
+  const [feedback, setFeedback] = useState<string>('1에서 100 사이의 숫자를 입력하세요.');
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+
+  // 초기 최고 기록 로드
   useEffect(() => {
-    loadBestRecord();
+    const init = async () => {
+      const record = await fetchBestRecord();
+      setBestRecord(record);
+      setIsLoading(false);
+    };
+    init();
   }, []);
 
-  const loadBestRecord = async () => {
-    const record = await fetchBestRecord();
-    setBestRecord(record);
-  };
+  // 타이머 로직
+  useEffect(() => {
+    let interval: any;
+    if (gameState === 'PLAYING') {
+      interval = setInterval(() => {
+        setElapsedTime(Math.floor((Date.now() - startTime) / 1000));
+      }, 1000);
+    }
+    return () => clearInterval(interval);
+  }, [gameState, startTime]);
 
-  const startGame = () => {
+  const handleStartGame = () => {
     if (!playerName.trim()) {
-      alert('참가자 이름을 입력해주세요!');
+      alert('도전자 이름을 입력해주세요!');
       return;
     }
     setTargetNumber(Math.floor(Math.random() * 100) + 1);
@@ -36,213 +48,188 @@ const App: React.FC = () => {
     setGameState('PLAYING');
     setStartTime(Date.now());
     setElapsedTime(0);
-    setFeedback('게임을 시작합니다! 숫자를 입력하세요.');
+    setFeedback('자, 숫자를 맞춰보세요!');
   };
-
-  // Timer Effect
-  useEffect(() => {
-    let interval: any;
-    if (gameState === 'PLAYING') {
-      interval = setInterval(() => {
-        setElapsedTime(Math.floor((Date.now() - startTime) / 1000));
-      }, 1000);
-    } else {
-      clearInterval(interval);
-    }
-    return () => clearInterval(interval);
-  }, [gameState, startTime]);
 
   const handleGuess = async (e: React.FormEvent) => {
     e.preventDefault();
     const num = parseInt(currentGuess);
+    
     if (isNaN(num) || num < 1 || num > 100) {
-      setFeedback('1~100 사이의 숫자를 입력해주세요.');
+      setFeedback('1부터 100 사이의 숫자만 가능합니다.');
       return;
     }
 
-    let result: 'HIGH' | 'LOW' | 'CORRECT';
+    let resultText: '높음' | '낮음' | '정답';
     if (num > targetNumber) {
-      result = 'HIGH';
-      setFeedback('너무 높아요! 조금 더 낮은 숫자를 입력해보세요.');
+      resultText = '높음';
+      setFeedback(`${num}보다 낮습니다!`);
     } else if (num < targetNumber) {
-      result = 'LOW';
-      setFeedback('너무 낮아요! 조금 더 높은 숫자를 입력해보세요.');
+      resultText = '낮음';
+      setFeedback(`${num}보다 높습니다!`);
     } else {
-      result = 'CORRECT';
-      setFeedback('정답입니다! 기록을 확인 중입니다...');
-      // Update history before finishing to show correct count
-      setHistory(prev => [{ value: num, result: 'CORRECT' }, ...prev]);
-      handleWin(num);
+      resultText = '정답';
+      setFeedback('정답입니다! 기록을 저장합니다.');
+      const finalAttempts = history.length + 1;
+      const finalDuration = Math.floor((Date.now() - startTime) / 1000);
+      
+      setHistory([{ value: num, result: '정답' }, ...history]);
+      
+      // 승리 처리
+      await processWin(finalAttempts, finalDuration);
       return;
     }
 
-    setHistory([{ value: num, result }, ...history]);
+    setHistory([{ value: num, result: resultText }, ...history]);
     setCurrentGuess('');
   };
 
-  const handleWin = async (finalNum: number) => {
-    const finalDuration = Math.floor((Date.now() - startTime) / 1000);
-    const finalAttempts = history.length + 1;
+  const processWin = async (attempts: number, duration: number) => {
+    // 최고 기록 갱신 여부 확인 (시도 횟수 우선, 그 다음 시간)
+    const isNewRecord = !bestRecord || 
+      attempts < bestRecord.attempts || 
+      (attempts === bestRecord.attempts && duration < bestRecord.duration_seconds);
 
-    // Check if new record
-    const isNewBest = !bestRecord || 
-      finalAttempts < bestRecord.attempts || 
-      (finalAttempts === bestRecord.attempts && finalDuration < bestRecord.duration_seconds);
-
-    if (isNewBest) {
+    if (isNewRecord) {
       try {
         await saveRecord({
           player_name: playerName,
-          attempts: finalAttempts,
-          duration_seconds: finalDuration
+          attempts,
+          duration_seconds: duration
         });
-        await loadBestRecord();
+        const newBest = await fetchBestRecord();
+        setBestRecord(newBest);
       } catch (err) {
-        console.error('기록 저장 실패:', err);
+        alert('기록 저장 중 오류가 발생했습니다.');
       }
     }
     setGameState('FINISHED');
   };
 
-  const resetGame = () => {
+  const restart = () => {
     setGameState('IDLE');
-    setPlayerName('');
     setHistory([]);
-    setFeedback('1에서 100 사이의 숫자를 맞춰보세요!');
+    setFeedback('1에서 100 사이의 숫자를 입력하세요.');
   };
 
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600"></div>
+      </div>
+    );
+  }
+
   return (
-    <div className="max-w-md mx-auto min-h-screen flex flex-col p-4 sm:p-6 bg-slate-50">
-      <header className="py-10 text-center">
-        <h1 className="text-4xl font-extrabold text-slate-900 tracking-tight mb-2 flex items-center justify-center gap-2">
-          <Hash className="text-indigo-600" size={32} />
-          <span>숫자 맞추기</span>
+    <div className="max-w-md mx-auto min-h-screen flex flex-col p-6 bg-slate-50 font-sans">
+      <header className="py-8 text-center">
+        <h1 className="text-3xl font-extrabold text-slate-900 mb-2 flex items-center justify-center gap-2">
+          <Hash className="text-indigo-600" size={28} />
+          <span>숫자 맞추기 챌린지</span>
         </h1>
-        <p className="text-slate-500 font-medium">최단 시간, 최소 횟수에 도전하세요!</p>
+        <p className="text-slate-500 text-sm">가장 빠른 기록에 도전하세요!</p>
       </header>
 
-      {/* 명예의 전당 */}
-      <div className="bg-white rounded-3xl shadow-xl p-6 mb-8 border border-slate-100">
-        <div className="flex items-center gap-3 mb-5">
-          <Trophy className="text-amber-400" size={24} />
-          <h2 className="text-lg font-bold text-slate-800">최고 기록 (레전드)</h2>
+      {/* 명예의 전당 (최고 기록) */}
+      <section className="bg-white rounded-3xl shadow-sm border border-slate-200 p-5 mb-6">
+        <div className="flex items-center gap-2 mb-4">
+          <Trophy className="text-amber-500" size={20} />
+          <h2 className="font-bold text-slate-800">최고 기록 (Hall of Fame)</h2>
         </div>
         {bestRecord ? (
-          <div className="grid grid-cols-3 gap-2 text-sm">
-            <div className="flex flex-col bg-slate-50 p-3 rounded-2xl">
-              <span className="text-slate-400 text-[10px] uppercase font-bold mb-1">도전자</span>
-              <span className="text-slate-900 font-bold truncate">{bestRecord.player_name}</span>
+          <div className="flex items-center justify-between bg-indigo-50/50 rounded-2xl p-4">
+            <div className="flex flex-col">
+              <span className="text-[10px] text-indigo-400 font-bold uppercase">도전자</span>
+              <span className="font-bold text-slate-900">{bestRecord.player_name}</span>
             </div>
-            <div className="flex flex-col bg-slate-50 p-3 rounded-2xl">
-              <span className="text-slate-400 text-[10px] uppercase font-bold mb-1">시도 횟수</span>
-              <span className="text-slate-900 font-bold">{bestRecord.attempts}회</span>
+            <div className="flex flex-col items-center">
+              <span className="text-[10px] text-indigo-400 font-bold uppercase">시도</span>
+              <span className="font-bold text-slate-900">{bestRecord.attempts}회</span>
             </div>
-            <div className="flex flex-col bg-slate-50 p-3 rounded-2xl">
-              <span className="text-slate-400 text-[10px] uppercase font-bold mb-1">기록</span>
-              <span className="text-slate-900 font-bold">{bestRecord.duration_seconds}초</span>
+            <div className="flex flex-col items-end">
+              <span className="text-[10px] text-indigo-400 font-bold uppercase">시간</span>
+              <span className="font-bold text-slate-900">{bestRecord.duration_seconds}초</span>
             </div>
           </div>
         ) : (
-          <p className="text-slate-400 text-sm italic py-2">아직 등록된 기록이 없습니다. 지금 도전하세요!</p>
+          <p className="text-slate-400 text-sm italic text-center py-2">아직 기록이 없습니다. 첫 번째 주인공이 되어보세요!</p>
         )}
-      </div>
+      </section>
 
-      {/* 게임 진행 구역 */}
       <main className="flex-1">
         {gameState === 'IDLE' && (
-          <div className="bg-white rounded-3xl shadow-xl p-8 border border-slate-100">
-            <label className="block text-slate-700 font-bold mb-4 ml-1">사용하실 이름을 입력하세요</label>
-            <div className="relative mb-6">
-              <User className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-300" size={20} />
-              <input
-                type="text"
-                value={playerName}
-                onChange={(e) => setPlayerName(e.target.value)}
-                placeholder="닉네임 (최대 10자)"
-                maxLength={10}
-                className="w-full pl-12 pr-4 py-4 bg-slate-50 rounded-2xl border-2 border-transparent focus:border-indigo-500 focus:bg-white focus:outline-none transition-all text-lg font-bold"
-              />
+          <div className="bg-white rounded-3xl shadow-xl shadow-indigo-100/50 p-8 border border-slate-100">
+            <div className="mb-6">
+              <label className="block text-sm font-bold text-slate-700 mb-2 ml-1">도전자 이름</label>
+              <div className="relative">
+                <User className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-300" size={20} />
+                <input
+                  type="text"
+                  value={playerName}
+                  onChange={(e) => setPlayerName(e.target.value)}
+                  placeholder="이름을 입력하세요"
+                  className="w-full pl-12 pr-4 py-4 bg-slate-50 rounded-2xl border-2 border-transparent focus:border-indigo-500 focus:bg-white outline-none transition-all font-bold"
+                />
+              </div>
             </div>
             <button
-              onClick={startGame}
-              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-4 rounded-2xl text-xl font-bold shadow-lg shadow-indigo-200 transition-all active:scale-95"
+              onClick={handleStartGame}
+              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-4 rounded-2xl text-lg font-bold shadow-lg shadow-indigo-200 transition-all flex items-center justify-center gap-2"
             >
-              게임 시작하기
+              <Play size={20} fill="currentColor" />
+              게임 시작
             </button>
           </div>
         )}
 
         {gameState === 'PLAYING' && (
           <div className="space-y-6">
-            <div className="flex justify-between items-center px-2">
-              <div className="flex items-center gap-2 bg-indigo-50 px-4 py-2 rounded-full">
-                <Timer className="text-indigo-600" size={18} />
-                <span className="text-indigo-700 font-bold">{elapsedTime}초 경과</span>
+            <div className="flex justify-between items-center px-1">
+              <div className="flex items-center gap-2 bg-white border border-slate-200 px-4 py-2 rounded-full">
+                <Timer size={16} className="text-indigo-600" />
+                <span className="text-sm font-bold text-slate-700">{elapsedTime}초</span>
               </div>
-              <div className="flex items-center gap-2 bg-slate-100 px-4 py-2 rounded-full">
-                <Hash className="text-slate-600" size={18} />
-                <span className="text-slate-700 font-bold">{history.length + 1}번째 시도</span>
+              <div className="flex items-center gap-2 bg-white border border-slate-200 px-4 py-2 rounded-full">
+                <Hash size={16} className="text-slate-500" />
+                <span className="text-sm font-bold text-slate-700">{history.length + 1}회째</span>
               </div>
             </div>
 
-            <div className="bg-white rounded-3xl shadow-xl p-8 border border-slate-100">
-              <p className="text-center text-slate-600 mb-6 font-bold text-lg">{feedback}</p>
-              <form onSubmit={handleGuess} className="flex gap-3">
+            <div className="bg-white rounded-3xl shadow-xl p-8 border border-slate-100 text-center">
+              <p className="text-slate-600 font-bold mb-6">{feedback}</p>
+              <form onSubmit={handleGuess} className="flex gap-2">
                 <input
                   type="number"
                   value={currentGuess}
                   onChange={(e) => setCurrentGuess(e.target.value)}
+                  className="flex-1 text-center text-3xl font-black py-4 bg-slate-50 rounded-2xl border-2 border-transparent focus:border-indigo-500 focus:bg-white outline-none"
                   placeholder="?"
-                  className="flex-1 text-center text-4xl font-black py-4 bg-slate-50 rounded-2xl border-2 border-transparent focus:border-indigo-500 focus:bg-white focus:outline-none"
                   autoFocus
                 />
                 <button
                   type="submit"
-                  className="bg-indigo-600 text-white px-8 rounded-2xl font-bold text-lg hover:bg-indigo-700 transition-all active:scale-95 shadow-md"
+                  className="bg-indigo-600 text-white px-6 rounded-2xl font-bold hover:bg-indigo-700"
                 >
                   확인
                 </button>
               </form>
             </div>
 
-            {/* 히스토리 리스트 */}
             <div className="space-y-3">
-              <h3 className="text-slate-400 text-xs font-bold uppercase tracking-widest px-2 mb-2">입력 기록 (최신순)</h3>
-              {history.length > 0 ? (
-                history.map((item, idx) => (
-                  <div 
-                    key={idx} 
-                    className={`flex items-center justify-between p-4 rounded-2xl border ${
-                      item.result === 'HIGH' ? 'bg-rose-50 border-rose-100' : 
-                      item.result === 'LOW' ? 'bg-blue-50 border-blue-100' : 'bg-green-50 border-green-100'
-                    } transition-all duration-300`}
-                  >
-                    <span className="text-2xl font-black text-slate-800">{item.value}</span>
+              <h3 className="text-[11px] font-black text-slate-400 uppercase tracking-wider px-2">입력 기록 (최신순)</h3>
+              <div className="space-y-2">
+                {history.map((item, idx) => (
+                  <div key={idx} className="flex items-center justify-between bg-white p-4 rounded-2xl border border-slate-100 animate-in fade-in slide-in-from-top-2">
+                    <span className="text-xl font-black text-slate-800">{item.value}</span>
                     <div className="flex items-center gap-2">
-                      {item.result === 'HIGH' ? (
-                        <>
-                          <span className="text-rose-600 font-bold text-sm">너무 높음</span>
-                          <ArrowDownCircle className="text-rose-500" size={24} />
-                        </>
-                      ) : item.result === 'LOW' ? (
-                        <>
-                          <span className="text-blue-600 font-bold text-sm">너무 낮음</span>
-                          <ArrowUpCircle className="text-blue-500" size={24} />
-                        </>
-                      ) : (
-                        <>
-                          <span className="text-green-600 font-bold text-sm">정답!</span>
-                          <CheckCircle2 className="text-green-500" size={24} />
-                        </>
-                      )}
+                      <span className={`text-sm font-bold ${item.result === '높음' ? 'text-rose-500' : 'text-blue-500'}`}>
+                        {item.result === '높음' ? '더 낮음' : '더 높음'}
+                      </span>
+                      {item.result === '높음' ? <ArrowDownCircle className="text-rose-500" /> : <ArrowUpCircle className="text-blue-500" />}
                     </div>
                   </div>
-                ))
-              ) : (
-                <div className="text-center py-12 text-slate-300 italic border-2 border-dashed border-slate-100 rounded-3xl">
-                  아직 입력한 숫자가 없습니다
-                </div>
-              )}
+                ))}
+              </div>
             </div>
           </div>
         )}
@@ -250,35 +237,35 @@ const App: React.FC = () => {
         {gameState === 'FINISHED' && (
           <div className="bg-white rounded-3xl shadow-2xl p-8 border border-slate-100 text-center">
             <div className="w-20 h-20 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-6">
-              <CheckCircle2 className="text-green-600" size={48} />
+              <CheckCircle2 className="text-green-600" size={40} />
             </div>
-            <h2 className="text-3xl font-black text-slate-900 mb-2">축하합니다!</h2>
-            <p className="text-slate-500 mb-8 font-medium">정답을 맞추셨습니다.</p>
+            <h2 className="text-2xl font-black text-slate-900 mb-1">축하합니다, {playerName}님!</h2>
+            <p className="text-slate-400 text-sm mb-8">정답을 맞추셨습니다.</p>
             
             <div className="grid grid-cols-2 gap-4 mb-8">
-              <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100">
-                <span className="block text-slate-400 text-xs font-bold mb-1">총 시도</span>
-                <span className="text-2xl font-black text-slate-800">{history.length}회</span>
+              <div className="bg-slate-50 p-4 rounded-2xl">
+                <span className="block text-[10px] font-bold text-slate-400 uppercase mb-1">총 시도</span>
+                <span className="text-xl font-black text-slate-800">{history.length}회</span>
               </div>
-              <div className="bg-slate-50 p-5 rounded-2xl border border-slate-100">
-                <span className="block text-slate-400 text-xs font-bold mb-1">소요 시간</span>
-                <span className="text-2xl font-black text-slate-800">{elapsedTime}초</span>
+              <div className="bg-slate-50 p-4 rounded-2xl">
+                <span className="block text-[10px] font-bold text-slate-400 uppercase mb-1">소요 시간</span>
+                <span className="text-xl font-black text-slate-800">{elapsedTime}초</span>
               </div>
             </div>
 
             <button
-              onClick={resetGame}
-              className="w-full flex items-center justify-center gap-2 bg-slate-900 hover:bg-slate-800 text-white py-4 rounded-2xl text-xl font-bold transition-all active:scale-95 shadow-lg"
+              onClick={restart}
+              className="w-full flex items-center justify-center gap-2 bg-slate-900 text-white py-4 rounded-2xl font-bold hover:bg-slate-800 transition-all shadow-lg shadow-slate-200"
             >
-              <RefreshCcw size={20} />
+              <RefreshCcw size={18} />
               다시 도전하기
             </button>
           </div>
         )}
       </main>
 
-      <footer className="py-10 text-center text-slate-300 text-xs font-medium tracking-tight">
-        &copy; 2024 숫자 맞추기 레전드. 전설의 기록에 이름을 남기세요.
+      <footer className="py-8 text-center text-slate-300 text-[10px] font-bold tracking-widest uppercase">
+        Digital Legend Records &copy; 2024
       </footer>
     </div>
   );
